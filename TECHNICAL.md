@@ -26,14 +26,14 @@ Firefox 独立 Profile
 每次启动时，工具会写入独立的 Firefox `user.js`：
 
 ```text
-network.trr.mode = 3
+network.trr.mode = 2
 network.trr.uri = <学校提供的 DoH 模板>
 network.trr.custom_uri = <学校提供的 DoH 模板>
 network.proxy.type = 0
 security.enterprise_roots.enabled = true
 ```
 
-实际模板由工具运行环境提供，公开文档不列出具体地址。
+`network.trr.mode = 2` 表示 DoH 优先，并在 DoH 拒绝或不可用时允许 Firefox 回退原生 DNS。这样可以同时兼容需要通过 DoH 分流的资源和学校主页、国内域名。实际模板由工具运行环境提供，公开文档不列出具体地址。
 
 ## 证书生命周期
 
