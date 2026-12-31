@@ -13,11 +13,15 @@ function Get-ScholarToolDataDir {
 function Get-ScholarRuntime {
     $dataDir = Get-ScholarToolDataDir
     $profileDir = Join-Path $dataDir "profile"
+    $localAppData = [Environment]::GetFolderPath("LocalApplicationData")
+    $trustStateDir = Join-Path $localAppData "ScholarFirefoxTool"
 
     return [pscustomobject]@{
-        DataDir    = $dataDir
-        ProfileDir = $profileDir
-        MarkerPath = Join-Path $dataDir ".launcher-owned-trust"
+        DataDir      = $dataDir
+        ProfileDir   = $profileDir
+        TrustStateDir = $trustStateDir
+        LeasesDir    = Join-Path $trustStateDir ".trust-leases"
+        MarkerPath   = Join-Path $trustStateDir ".launcher-owned-trust"
     }
 }
 
@@ -119,10 +123,51 @@ function Test-ScholarRootTrustedByMachine {
         Select-Object -First 1)
 }
 
+function Remove-StaleScholarTrustLeases {
+    param([Parameter(Mandatory = $true)]$Runtime)
+
+    if (-not (Test-Path -LiteralPath $Runtime.LeasesDir)) {
+        return
+    }
+
+    foreach ($leaseFile in Get-ChildItem -LiteralPath $Runtime.LeasesDir -Filter "*.json" -File -ErrorAction SilentlyContinue) {
+        $lease = $null
+        try {
+            $lease = Get-Content -LiteralPath $leaseFile.FullName -Raw | ConvertFrom-Json
+        }
+        catch {
+            Remove-Item -LiteralPath $leaseFile.FullName -Force -ErrorAction SilentlyContinue
+            continue
+        }
+
+        $ownerAlive = $false
+        if ($lease.PowerShellPid) {
+            $ownerAlive = $null -ne (Get-Process -Id ([int]$lease.PowerShellPid) -ErrorAction SilentlyContinue)
+        }
+
+        $profileAlive = $false
+        if ($lease.ProfileDir) {
+            $profileAlive = $null -ne (Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+                Where-Object {
+                    $_.Name -eq "firefox.exe" -and
+                    $_.CommandLine -notmatch "-contentproc" -and
+                    $_.CommandLine -like "*$($lease.ProfileDir)*"
+                } |
+                Select-Object -First 1)
+        }
+
+        if (-not $ownerAlive -and -not $profileAlive) {
+            Remove-Item -LiteralPath $leaseFile.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Enable-ScholarTemporaryTrust {
     $runtime = Get-ScholarRuntime
     $certificate = Get-ScholarCertificate
     $thumbprint = $certificate.Thumbprint
+    New-Item -ItemType Directory -Force -Path $runtime.TrustStateDir, $runtime.LeasesDir | Out-Null
+    Remove-StaleScholarTrustLeases -Runtime $runtime
 
     $markerThumbprint = $null
     if (Test-Path -LiteralPath $runtime.MarkerPath) {
@@ -140,44 +185,68 @@ function Enable-ScholarTemporaryTrust {
         return [pscustomobject]@{
             AddedByTool = $false
             Thumbprint  = $thumbprint
+            LeasePath   = $null
         }
     }
 
+    $addedByTool = $false
     if ($currentUserRoot -and $markerThumbprint -eq $thumbprint) {
-        return [pscustomobject]@{
-            AddedByTool = $true
-            Thumbprint  = $thumbprint
-        }
+        $addedByTool = $true
     }
-
-    if ($currentUserRoot -and $markerThumbprint -ne $thumbprint) {
+    elseif ($currentUserRoot -and $markerThumbprint -ne $thumbprint) {
         return [pscustomobject]@{
             AddedByTool = $false
             Thumbprint  = $thumbprint
+            LeasePath   = $null
         }
     }
+    else {
+        Import-Certificate -FilePath $script:CertPath -CertStoreLocation "Cert:\CurrentUser\Root" | Out-Null
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [IO.File]::WriteAllText($runtime.MarkerPath, $thumbprint, $utf8NoBom)
+        $addedByTool = $true
+    }
 
-    Import-Certificate -FilePath $script:CertPath -CertStoreLocation "Cert:\CurrentUser\Root" | Out-Null
+    $leaseId = [Guid]::NewGuid().ToString("N")
+    $leasePath = Join-Path $runtime.LeasesDir ($leaseId + ".json")
+    $lease = [pscustomobject]@{
+        PowerShellPid = $PID
+        ProfileDir    = $runtime.ProfileDir
+        Thumbprint    = $thumbprint
+        StartedAt     = (Get-Date).ToString("o")
+    } | ConvertTo-Json -Depth 3
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [IO.File]::WriteAllText($runtime.MarkerPath, $thumbprint, $utf8NoBom)
+    [IO.File]::WriteAllText($leasePath, $lease, $utf8NoBom)
 
     return [pscustomobject]@{
-        AddedByTool = $true
+        AddedByTool = $addedByTool
         Thumbprint  = $thumbprint
+        LeasePath   = $leasePath
     }
 }
 
 function Disable-ScholarTemporaryTrust {
     param(
         [Parameter(Mandatory = $true)][string]$Thumbprint,
-        [Parameter(Mandatory = $true)][bool]$AddedByTool
+        [Parameter(Mandatory = $true)][bool]$AddedByTool,
+        [string]$LeasePath
     )
+
+    $runtime = Get-ScholarRuntime
+    if ($LeasePath) {
+        Remove-Item -LiteralPath $LeasePath -Force -ErrorAction SilentlyContinue
+    }
+    Remove-StaleScholarTrustLeases -Runtime $runtime
 
     if (-not $AddedByTool) {
         return
     }
 
-    $runtime = Get-ScholarRuntime
+    $remainingLeases = @(Get-ChildItem -LiteralPath $runtime.LeasesDir -Filter "*.json" -File -ErrorAction SilentlyContinue)
+    if ($remainingLeases.Count -gt 0) {
+        return
+    }
+
     Get-ChildItem "Cert:\CurrentUser\Root" |
         Where-Object { $_.Thumbprint -eq $Thumbprint } |
         Remove-Item -Force -ErrorAction SilentlyContinue

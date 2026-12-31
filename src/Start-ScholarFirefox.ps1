@@ -38,6 +38,6 @@ try {
 }
 finally {
     if ($trust) {
-        Disable-ScholarTemporaryTrust -Thumbprint $trust.Thumbprint -AddedByTool $trust.AddedByTool
+        Disable-ScholarTemporaryTrust -Thumbprint $trust.Thumbprint -AddedByTool $trust.AddedByTool -LeasePath $trust.LeasePath
     }
 }

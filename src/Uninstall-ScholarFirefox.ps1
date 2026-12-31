@@ -4,9 +4,11 @@ $ErrorActionPreference = "Stop"
 
 $runtime = Get-ScholarRuntime
 $running = Get-ScholarRuntimeProcesses -ProfileDir $runtime.ProfileDir
+Remove-StaleScholarTrustLeases -Runtime $runtime
+$activeLeases = @(Get-ChildItem -LiteralPath $runtime.LeasesDir -Filter "*.json" -File -ErrorAction SilentlyContinue)
 
-if ($running) {
-    throw "Close the Scholar Firefox window before uninstalling."
+if ($running -or $activeLeases.Count -gt 0) {
+    throw "Close all Scholar Firefox windows before uninstalling."
 }
 
 if (Test-Path -LiteralPath $runtime.MarkerPath) {
